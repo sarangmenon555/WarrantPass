@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Verify a WarrantPass log</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&family=Fraunces:opsz,wght@9..144,800&display=swap" rel="stylesheet">
+<style>
+:root { --bg: #eef1fc; --card: #fff; --ink: #1b2147; --muted: #667091; --line: #dde2f5; --brand: #4458e8; --ok: #0c8a69; --ok-soft: #dcf5ec; --bad: #d63a40; --bad-soft: #fde4e5; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #12162e; --card: #1b2147; --ink: #eef0ff; --muted: #a2aad0; --line: #2d3567; --brand: #8392ff; --ok: #38d6a5; --ok-soft: #12382f; --bad: #ff7a80; --bad-soft: #471f29; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 17px/1.55 Nunito, ui-rounded, "Segoe UI", system-ui, sans-serif; padding: 24px 16px 60px; }
+main { max-width: 760px; margin: 0 auto; display: grid; gap: 18px; }
+.card { background: var(--card); border-radius: 24px; padding: 26px; box-shadow: 0 10px 30px rgba(27, 33, 71, 0.1); display: grid; gap: 12px; }
+h1 { margin: 0; font: 800 34px/1.1 Fraunces, Georgia, serif; letter-spacing: -0.02em; }
+h2 { margin: 0; font-size: 20px; font-weight: 800; }
+p { margin: 0; }
+.muted { color: var(--muted); }
+textarea { width: 100%; min-height: 150px; padding: 12px; border: 2px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--ink); font: 12.5px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
+input[type=file] { font: inherit; color: var(--ink); }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+button { border: 2px solid var(--ink); background: var(--ink); color: var(--bg); padding: 10px 20px; border-radius: 999px; font: inherit; font-weight: 800; cursor: pointer; }
+button.ghost { background: transparent; color: var(--ink); border-color: var(--line); }
+button:disabled { opacity: 0.5; cursor: default; }
+.result { padding: 16px 18px; border-radius: 16px; font-weight: 700; }
+.result.ok { background: var(--ok-soft); color: var(--ok); }
+.result.bad { background: var(--bad-soft); color: var(--bad); }
+:focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Verify a WarrantPass log</h1>
+    <p class="muted">Anyone can check that a log was not altered, without trusting the dashboard or its owner. Everything happens in this browser. Nothing is uploaded.</p>
+    <p class="muted">Each entry is chained to the one before it with a fingerprint, and signed by the gate's key. Change one character anywhere and the check fails.</p>
+  </div>
+  <div class="card">
+    <h2>Your log</h2>
+    <p class="muted">Use "Download verifiable log" in the dashboard's Activity tab, then choose the file here or paste its contents.</p>
+    <div class="row"><input id="file" type="file" accept=".json,application/json" aria-label="Log file"></div>
+    <textarea id="text" spellcheck="false" placeholder="Or paste the log JSON here" aria-label="Log JSON"></textarea>
+    <div class="row">
+      <button id="verify">Verify the log</button>
+      <button id="tamper" class="ghost" hidden>Simulate someone editing one entry</button>
+    </div>
+    <div id="out" class="result" role="status" hidden></div>
+  </div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const bytes = (x) => Uint8Array.from(atob(x.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (x.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const sha = async (t) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+let loaded = null;
+
+function show(ok, text) {
+  const out = $("#out");
+  out.hidden = false;
+  out.className = "result " + (ok ? "ok" : "bad");
+  out.textContent = text;
+}
+
+function parse(text) {
+  const d = JSON.parse(text);
+  if (!d || !Array.isArray(d.entries) || !d.entries.length || !d.public_key) throw new Error("shape");
+  return d;
+}
+
+async function check(d) {
+  const key = await crypto.subtle.importKey("spki", bytes(d.public_key), { name: "Ed25519" }, false, ["verify"]);
+  let prev = null;
+  for (const e of d.entries) {
+    if (prev !== null && e.prev_hash !== prev) return { ok: false, seq: e.seq, why: "its link to the previous entry is broken, so an entry was removed or reordered" };
+    if (prev === null && e.seq === 1 && e.prev_hash !== d.genesis) return { ok: false, seq: e.seq, why: "the first entry does not start from the genesis value" };
+    if ((await sha(e.prev_hash + e.body)) !== e.hash) return { ok: false, seq: e.seq, why: "its content does not match its fingerprint, so it was edited" };
+    if (!(await crypto.subtle.verify({ name: "Ed25519" }, key, bytes(e.sig), new TextEncoder().encode(e.hash)))) return { ok: false, seq: e.seq, why: "its signature is not from the gate's key" };
+    prev = e.hash;
+  }
+  return { ok: true, count: d.entries.length, first: d.entries[0].seq, last: d.entries[d.entries.length - 1].seq };
+}
+
+async function run(d, simulated) {
+  try {
+    const r = await check(d);
+    if (r.ok) {
+      const partial = r.first > 1 ? ` This export starts partway through the log, so entries before number ${r.first} are not covered.` : "";
+      show(true, `All ${r.count} entries check out, from number ${r.first} to ${r.last}. Each one is signed by the gate's key and chained to the one before it.${partial}`);
+    } else {
+      show(false, `${simulated ? "Simulation: " : ""}Entry number ${r.seq} fails. ${r.why[0].toUpperCase()}${r.why.slice(1)}.`);
+    }
+  } catch (e) {
+    show(false, "This browser could not run the check. Try a current Chrome, Firefox or Safari.");
+  }
+}
+
+$("#file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (f) $("#text").value = await f.text();
+});
+
+$("#verify").addEventListener("click", async () => {
+  try {
+    loaded = parse($("#text").value);
+  } catch {
+    $("#tamper").hidden = true;
+    return show(false, "That does not look like a WarrantPass log. Download one from the Activity tab and try again.");
+  }
+  $("#tamper").hidden = false;
+  await run(loaded, false);
+});
+
+$("#tamper").addEventListener("click", async () => {
+  if (!loaded) return;
+  const copy = JSON.parse(JSON.stringify(loaded));
+  const mid = Math.floor(copy.entries.length / 2);
+  copy.entries[mid].body = copy.entries[mid].body.replace("{", "{ ");
+  await run(copy, true);
+});
+</script>
+</body>
+</html>

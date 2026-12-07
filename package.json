@@ -1,0 +1,21 @@
+{
+  "name": "warrantpass",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "keys": "node scripts/gen-keys.mjs",
+    "db:local": "wrangler d1 migrations apply warrantpass --local",
+    "db:remote": "wrangler d1 migrations apply warrantpass --remote",
+    "mandate": "node scripts/issue.mjs",
+    "agent": "node agent/agent.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.6.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
